@@ -1,27 +1,24 @@
-# React + Vite
+# FlowPass web app
 
-## Authentication setup
+FlowPass is a React + Vite application for event discovery, registration, QR check-ins, and organizer workspaces.
 
-FlowPass has two account roles with different workspaces:
+## Local development
 
-- **Visitors** use Supabase Phone Auth: they enter a phone number, receive a one-time SMS code, and continue without creating a password. They discover events, check in, join service queues, and track registrations.
-- **Organizers** create an account with email and password. They create organizations, publish events, share registration links, and manage event teams.
+1. Copy `.env.example` to `.env` and set the Supabase URL, public anon key, and API URL.
+2. Install dependencies with `npm install`.
+3. Start the frontend with `npm run dev`.
 
-Choose the matching path on the landing page. Account type is set at signup and cannot be changed by editing the profile. Organizers who also want to attend events can use the visitor account path for attendee activity.
+Use `npm run build` to create the production bundle and `npm run lint` to check the frontend.
 
-Before testing the visitor flow, enable **Phone** under Supabase Authentication > Providers and configure an SMS provider. Phone numbers should be entered in international format, for example `+254700000000`.
+## Account setup
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+- **Visitors** use Supabase Phone Auth and a one-time SMS code to discover events, check in, join service queues, and track registrations.
+- **Organizers** use email and password to create organizations, publish events, share registration links, and manage event teams.
 
-Currently, two official plugins are available:
+Choose the matching path during signup. Account type is set at signup and cannot be changed by editing the profile. Organizers who also want to attend events can use a visitor account for attendee activity.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+Before testing the visitor flow, enable **Phone** under Supabase Authentication > Providers and configure an SMS provider. Enter phone numbers in international format, for example `+254700000000`.
 
-## React Compiler
+## Deployment
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+Deploy with the project root set to `frontend/`. Configure `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_API_URL` in the deployment environment.
