@@ -12,7 +12,7 @@ Use `npm run build` to create the production bundle and `npm run lint` to check 
 
 ## Account setup
 
-- **Visitors** use Supabase Phone Auth and a one-time SMS code to discover events, check in, join service queues, and track registrations.
+- **Visitors** use Supabase Phone Auth and a one-time SMS code to discover events, check in, join service queues, and track registrations. They can update their profile, manage private documents, review consent history, and explicitly choose which event form responses to share.
 - **Organizers** use email and password to create organizations, publish events, share registration links, and manage event teams.
 
 Choose the matching path during signup. Account type is set at signup and cannot be changed by editing the profile. Organizers who also want to attend events can use a visitor account for attendee activity.
