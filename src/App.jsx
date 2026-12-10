@@ -3,7 +3,7 @@ import './App.css'
 import { createSupabaseClient, supabase as configuredSupabase } from './lib/supabase'
 
 const visitorNavItems = ['Overview', 'Discover events', 'My registrations', 'My profile']
-const organizerNavItems = ['Overview', 'Manage events', 'Discover events', 'My profile']
+const workspaceNavItems = [...visitorNavItems, 'Manage events']
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
 const AUTH_MESSAGES = {
@@ -73,15 +73,17 @@ function App() {
   const [documents, setDocuments] = useState([])
   const [documentMessage, setDocumentMessage] = useState('')
   const [organizations, setOrganizations] = useState([])
+  const [organizationMembersState, setOrganizationMembersState] = useState({ organizationId: null, members: [] })
   const [consents, setConsents] = useState([])
-  const [inviteForm, setInviteForm] = useState({ organization_id: '', email: '', role: 'staff' })
+  const [inviteForm, setInviteForm] = useState({ organization_id: '', email: '', phone: '', role: 'staff' })
   const [inviteMessage, setInviteMessage] = useState('')
+  const [acceptInvitationMessage, setAcceptInvitationMessage] = useState('')
   const [organizationForm, setOrganizationForm] = useState({ name: '', slug: '', legal_name: '', organization_type: 'business', country: 'Kenya', public_email: '', public_phone: '', website_url: '', description: '' })
   const [organizationMessage, setOrganizationMessage] = useState('')
   const [eventForm, setEventForm] = useState({ organization_id: '', slug: '', title: '', event_type: 'general', description: '', venue: '', starts_at: '', ends_at: '', mode: 'queue', status: 'published', program: null, fields: [{ key: 'full_name', label: 'Full name', type: 'text', required: true, sensitive: false, sort_order: 0 }] })
   const [eventCreateMessage, setEventCreateMessage] = useState('')
   const [events, setEvents] = useState([])
-  const [orgOperations, setOrgOperations] = useState({ events: [] })
+  const [orgOperationsState, setOrgOperationsState] = useState({ organizationId: null, data: { events: [] } })
   const [eventDetails, setEventDetails] = useState(null)
   const [eventLoading, setEventLoading] = useState(false)
   const [eventMessage, setEventMessage] = useState('')
@@ -98,11 +100,17 @@ function App() {
   const alertTimer = useRef(null)
   const profileRefreshUser = useRef(null)
   const activeOrganization = organizations.find((membership) => membership.organization_id === workspaceContext)
-  // Account type is the capability boundary. An organizer must see organizer
-  // tools even before creating or joining an organization; the organization
-  // context only selects which workspace they are operating on.
-  const isOrganizer = profile.account_type === 'organizer'
-  const roleNavItems = isOrganizer ? organizerNavItems : visitorNavItems
+  const orgOperations = orgOperationsState.organizationId === activeOrganization?.organization_id
+    ? orgOperationsState.data
+    : { events: [] }
+  const organizationMembers = organizationMembersState.organizationId === activeOrganization?.organization_id
+    ? organizationMembersState.members
+    : []
+  const hasOrganizationAccess = organizations.length > 0
+  const roleNavItems = workspaceNavItems
+  const activeWorkspaceLabel = activeOrganization
+    ? `${activeOrganization.organizations?.name || 'Organization'} · ${activeOrganization.role}`
+    : 'Personal workspace'
 
   const openSignUp = (type) => {
     setSignupType(type)
@@ -219,19 +227,30 @@ function App() {
 
   useEffect(() => {
     if (!session) return undefined
-    fetch((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/v1/organizations', {
-      headers: { Authorization: 'Bearer ' + session.access_token },
-    })
-      .then((response) => response.ok ? response.json() : [])
+    apiFetch('/api/v1/organizations', session)
       .then(setOrganizations)
-      .catch(() => setOrganizationMessage('Organizations could not be loaded.'))
+      .catch((error) => setOrganizationMessage(error.message || 'Organizations could not be loaded.'))
     return undefined
   }, [session])
 
   useEffect(() => {
     if (!session || !activeOrganization) return undefined
-    apiFetch('/api/v1/organizations/' + activeOrganization.organization_id + '/operations', session).then(setOrgOperations).catch(() => {})
-    return undefined
+    let active = true
+    const organizationId = activeOrganization.organization_id
+    apiFetch('/api/v1/organizations/' + organizationId + '/operations', session)
+      .then((data) => { if (active) setOrgOperationsState({ organizationId, data }) })
+      .catch(() => { if (active) setOrgOperationsState({ organizationId, data: { events: [] } }) })
+    return () => { active = false }
+  }, [session, activeOrganization])
+
+  useEffect(() => {
+    if (!session || !activeOrganization) return undefined
+    let active = true
+    const organizationId = activeOrganization.organization_id
+    apiFetch('/api/v1/organizations/' + organizationId + '/members', session)
+      .then((members) => { if (active) setOrganizationMembersState({ organizationId, members }) })
+      .catch(() => { if (active) setOrganizationMembersState({ organizationId, members: [] }) })
+    return () => { active = false }
   }, [session, activeOrganization])
 
   useEffect(() => {
@@ -379,6 +398,7 @@ function App() {
       if (!response.ok) throw new Error('Organization could not be created. Check the name and unique slug.')
       const organization = await response.json()
       setOrganizations([{ organization_id: organization.id, role: 'owner', organizations: organization }, ...organizations])
+      setWorkspaceContext(organization.id)
       setOrganizationForm({ name: '', slug: '', legal_name: '', organization_type: 'business', country: 'Kenya', public_email: '', public_phone: '', website_url: '', description: '' })
       setOrganizationMessage('Organization created.')
       showBackendAlert('Organization created successfully.')
@@ -430,13 +450,51 @@ function App() {
   const inviteMember = async (event) => {
     event.preventDefault()
     setInviteMessage('')
+    if (Boolean(inviteForm.email) === Boolean(inviteForm.phone)) {
+      setInviteMessage('Provide exactly one email address or phone number.')
+      return
+    }
     startAction('Creating the team invitation…')
     try {
-      const result = await apiFetch('/api/v1/organizations/' + inviteForm.organization_id + '/invitations', session, { method: 'POST', body: JSON.stringify({ email: inviteForm.email, role: inviteForm.role }) })
+      const invitation = { role: inviteForm.role }
+      if (inviteForm.email) invitation.email = inviteForm.email
+      if (inviteForm.phone) invitation.phone = inviteForm.phone
+      const result = await apiFetch('/api/v1/organizations/' + inviteForm.organization_id + '/invitations', session, { method: 'POST', body: JSON.stringify(invitation) })
       setInviteMessage('Invitation created. Share this one-time token securely: ' + result.token)
-      setInviteForm({ ...inviteForm, email: '' })
+      setInviteForm({ ...inviteForm, email: '', phone: '' })
       showBackendAlert('Invitation created successfully.')
     } catch (error) { setInviteMessage(error.message); showBackendAlert(error.message, 'error') }
+  }
+
+  const acceptInvitation = async (token) => {
+    setAcceptInvitationMessage('')
+    startAction('Accepting your team invitation…')
+    try {
+      const membership = await apiFetch('/api/v1/invitations/' + encodeURIComponent(token) + '/accept', session, { method: 'POST' })
+      const nextOrganizations = await apiFetch('/api/v1/organizations', session)
+      setOrganizations(nextOrganizations)
+      setWorkspaceContext(membership.org_id)
+      setAcceptInvitationMessage('Invitation accepted. Your organization workspace is ready.')
+      showBackendAlert('Invitation accepted successfully.')
+    } catch (error) {
+      setAcceptInvitationMessage(error.message || 'Invitation could not be accepted.')
+      showBackendAlert(error.message || 'Invitation could not be accepted.', 'error')
+    }
+  }
+
+  const transferOwnership = async (newOwnerUserId) => {
+    if (!activeOrganization || !window.confirm('Transfer ownership of ' + activeOrganization.organizations?.name + '? You will become an administrator.')) return
+    startAction('Transferring organization ownership…')
+    try {
+      await apiFetch('/api/v1/organizations/' + activeOrganization.organization_id + '/transfer-ownership', session, {
+        method: 'POST',
+        body: JSON.stringify({ new_owner_user_id: newOwnerUserId }),
+      })
+      setOrganizations(await apiFetch('/api/v1/organizations', session))
+      showBackendAlert('Organization ownership transferred.')
+    } catch (error) {
+      showBackendAlert(error.message || 'Organization ownership could not be transferred.', 'error')
+    }
   }
 
   const createEvent = async (event) => {
@@ -506,7 +564,9 @@ function App() {
 
   const refreshOperations = async () => {
     if (!session || !activeOrganization) return
-    setOrgOperations(await apiFetch('/api/v1/organizations/' + activeOrganization.organization_id + '/operations', session))
+    const organizationId = activeOrganization.organization_id
+    const data = await apiFetch('/api/v1/organizations/' + organizationId + '/operations', session)
+    setOrgOperationsState({ organizationId, data })
   }
 
   const callNext = async (eventId, serviceId) => {
@@ -604,9 +664,9 @@ function App() {
       <BackendAlert alert={backendAlert} />
       <aside className="sidebar">
         <div className="brand"><span className="brand-mark">F</span><span>FlowPass</span></div>
-        <div className="profile-mini"><div className="avatar">{getInitials(profile.display_name)}</div><div><strong>{profile.display_name || 'Your profile'}</strong><span className="account-role">{isOrganizer ? `${activeOrganization?.organizations?.name || 'Organizer account'}${activeOrganization ? ` · ${activeOrganization.role}` : ''}` : 'Visitor account'}</span></div></div>
+        <div className="profile-mini"><div className="avatar">{getInitials(profile.display_name)}</div><div><strong>{profile.display_name || 'Your profile'}</strong><span className="account-role">{activeWorkspaceLabel}</span></div></div>
         <nav aria-label="Primary navigation">
-          <span className="nav-label">{isOrganizer ? 'Organizer tools' : 'Attendee tools'}</span>
+          <span className="nav-label">{hasOrganizationAccess ? 'Personal and organization tools' : 'Personal tools'}</span>
           {roleNavItems.map((item) => (
             <button className={`nav-item ${activeItem === item ? 'active' : ''}`} key={item} onClick={() => setActiveItem(item)} type="button">
               <span className="nav-icon">{getNavIcon(item)}</span>{item}
@@ -621,15 +681,15 @@ function App() {
 
       <main className={`main-content page-${activeItem.toLowerCase().replaceAll(' ', '-')}`}>
         <header className="topbar">
-          <div><span className="eyebrow">{isOrganizer ? 'Organizer control center' : 'Visitor pass'}</span><h1>{activeItem}</h1></div>
-          <div className="topbar-actions"><label className="context-switcher"><span>Workspace</span><select value={workspaceContext} onChange={(event) => { setWorkspaceContext(event.target.value); setActiveItem('Overview') }} aria-label="Switch workspace"><option value="personal">Personal workspace</option>{organizations.map((membership) => <option key={membership.organization_id} value={membership.organization_id}>{membership.organizations?.name || 'Organization workspace'}</option>)}</select></label><span className="role-label">{isOrganizer ? (activeOrganization?.role || 'Organizer account') : 'Visitor account'}</span><button className="icon-button" aria-label="Notifications" type="button">♢</button><div className="topbar-avatar">{getInitials(profile.display_name)}</div></div>
+          <div><span className="eyebrow">{activeOrganization ? 'Organization workspace' : 'Personal workspace'}</span><h1>{activeItem}</h1></div>
+          <div className="topbar-actions"><label className="context-switcher"><span>Workspace</span><select value={workspaceContext} onChange={(event) => { setWorkspaceContext(event.target.value); setActiveItem('Overview') }} aria-label="Switch workspace"><option value="personal">Personal workspace</option>{organizations.map((membership) => <option key={membership.organization_id} value={membership.organization_id}>{membership.organizations?.name || 'Organization workspace'}</option>)}</select></label><span className="role-label">{activeWorkspaceLabel}</span><button className="icon-button" aria-label="Notifications" type="button">♢</button><div className="topbar-avatar">{getInitials(profile.display_name)}</div></div>
         </header>
 
-        {activeItem === 'Manage events' && isOrganizer && <OrganizationWorkspace organizations={organizations} form={organizationForm} message={organizationMessage} onChange={setOrganizationForm} onSubmit={createOrganization} onSubmitVerification={submitOrganizationVerification} inviteForm={inviteForm} inviteMessage={inviteMessage} onInviteChange={setInviteForm} onInvite={inviteMember} eventForm={eventForm} eventMessage={eventCreateMessage} createdEventShare={createdEventShare} onEventChange={setEventForm} onEventSubmit={createEvent} operations={orgOperations} onRefreshOperations={refreshOperations} onCallNext={callNext} onTicketAction={updateTicket} />}
+        {activeItem === 'Manage events' && <OrganizationWorkspace organizations={organizations} activeOrganization={activeOrganization} organizationMembers={organizationMembers} onTransferOwnership={transferOwnership} form={organizationForm} message={organizationMessage} onChange={setOrganizationForm} onSubmit={createOrganization} onSubmitVerification={submitOrganizationVerification} inviteForm={inviteForm} inviteMessage={inviteMessage} onInviteChange={setInviteForm} onInvite={inviteMember} acceptInvitationMessage={acceptInvitationMessage} onAcceptInvitation={acceptInvitation} eventForm={eventForm} eventMessage={eventCreateMessage} createdEventShare={createdEventShare} onEventChange={setEventForm} onEventSubmit={createEvent} operations={orgOperations} onRefreshOperations={refreshOperations} onCallNext={callNext} onTicketAction={updateTicket} />}
         {activeItem === 'Discover events' && <EventDiscovery events={events} details={eventDetails || publicEvent} loading={eventLoading} message={eventMessage} onOpen={openEvent} onJoin={joinQueue} onCheckIn={checkIn} onEntry={issueEntry} onBack={() => setEventDetails(null)} qrToken={qrToken} qrEvent={qrEvent} qrMessage={qrMessage} onQrToken={setQrToken} onResolveQr={resolveQr} />}
         {activeItem === 'My registrations' && <RegistrationWorkspace registrations={registrations} />}
         {activeItem === 'My profile' && <ProfileWorkspace profile={profile} consents={consents} onRevokeConsent={revokeConsent} onEdit={() => { setProfileForm(profile); setShowProfileForm(true) }} onDocuments={() => setShowDocuments(true)} onExport={exportMyData} onRequestDeletion={requestDeletion} />}
-        {activeItem === 'Overview' && <OverviewWorkspace isOrganizer={isOrganizer} profile={profile} organizations={organizations} events={events} registrations={registrations} onNavigate={setActiveItem} onEditProfile={() => { setProfileForm(profile); setShowProfileForm(true) }} onDocuments={() => setShowDocuments(true)} />}
+        {activeItem === 'Overview' && <OverviewWorkspace hasOrganizationAccess={hasOrganizationAccess} profile={profile} organizations={organizations} events={events} registrations={registrations} onNavigate={setActiveItem} onEditProfile={() => { setProfileForm(profile); setShowProfileForm(true) }} onDocuments={() => setShowDocuments(true)} />}
         <div className="legacy-overview">
         <section className={['Manage events', 'Discover events', 'My registrations', 'My profile'].includes(activeItem) ? 'hidden' : 'welcome-card'}>
           <div><span className="eyebrow light">Tuesday, 03 December 2026</span><h2>Good morning, {profile.display_name?.split(' ')[0] || 'there'}.</h2><p>Your FlowPass profile is ready to help you move through every registration faster.</p></div>
@@ -685,9 +745,9 @@ function formatBytes(bytes) {
   return bytes < 1024 * 1024 ? Math.round(bytes / 1024) + ' KB' : (bytes / (1024 * 1024)).toFixed(1) + ' MB'
 }
 
-function OverviewWorkspace({ isOrganizer, profile, organizations, events, registrations, onNavigate, onEditProfile, onDocuments }) {
+function OverviewWorkspace({ hasOrganizationAccess, profile, organizations, events, registrations, onNavigate, onEditProfile, onDocuments }) {
   const firstName = profile.display_name?.split(' ')[0] || 'there'
-  if (isOrganizer) return <section className="role-overview organizer-overview">
+  if (hasOrganizationAccess) return <section className="role-overview organizer-overview">
     <section className="welcome-card role-welcome organizer-welcome"><div><span className="eyebrow light">Organizer control center</span><h2>Good morning, {firstName}.</h2><p>Build smoother event experiences and keep your community moving.</p></div><div className="welcome-art" aria-hidden="true"><span>✦</span><span>◌</span><span>✦</span></div></section>
     <div className="role-stats"><button className="role-stat card" onClick={() => onNavigate('Manage events')} type="button"><span className="stat-icon purple">⌂</span><span><small>Workspaces</small><strong>{organizations.length}</strong><em>Manage organizations →</em></span></button><button className="role-stat card" onClick={() => onNavigate('Discover events')} type="button"><span className="stat-icon peach">◫</span><span><small>Published events</small><strong>{events.length}</strong><em>View event activity →</em></span></button><div className="role-stat card"><span className="stat-icon green">✓</span><span><small>Workspace status</small><strong>Ready</strong><em>Everything is up to date</em></span></div></div>
     <div className="role-columns"><div className="card role-action-card"><span className="eyebrow">Next step</span><h3>Set up your first workspace</h3><p>Create an organization, publish an event, and give attendees a simple way to join.</p><button className="primary-button" onClick={() => onNavigate('Manage events')} type="button">Manage organizations and events <span>→</span></button></div><div className="card role-action-card role-quick-links"><span className="eyebrow">Quick access</span><h3>Keep things moving</h3><button onClick={() => onNavigate('Manage events')} type="button">Create an organization <span>→</span></button><button onClick={() => onNavigate('Manage events')} type="button">Configure event rules and shared fields <span>→</span></button><button onClick={() => onNavigate('Discover events')} type="button">Preview public events <span>→</span></button><button onClick={onEditProfile} type="button">Update your profile <span>→</span></button></div></div>
@@ -803,8 +863,11 @@ function formatDate(value) {
   return value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Date to be announced'
 }
 
-function OrganizationWorkspace({ organizations, form, message, onChange, onSubmit, onSubmitVerification, inviteForm, inviteMessage, onInviteChange, onInvite, eventForm, eventMessage, createdEventShare, onEventChange, onEventSubmit, operations, onCallNext, onTicketAction }) {
+function OrganizationWorkspace({ organizations, activeOrganization, organizationMembers, onTransferOwnership, form, message, onChange, onSubmit, onSubmitVerification, inviteForm, inviteMessage, onInviteChange, onInvite, acceptInvitationMessage, onAcceptInvitation, eventForm, eventMessage, createdEventShare, onEventChange, onEventSubmit, operations, onCallNext, onTicketAction }) {
+  const [invitationToken, setInvitationToken] = useState('')
+  const [nextOwnerUserId, setNextOwnerUserId] = useState('')
   const manageableOrganizations = organizations.filter((membership) => ['owner', 'admin'].includes(membership.role))
+  const eligibleOwners = organizationMembers.filter((member) => member.role !== 'owner')
   return (
     <section className="organization-workspace">
       <div className="section-heading"><div><span className="eyebrow">Organization workspace</span><h2>Manage your teams</h2></div></div>
@@ -824,8 +887,22 @@ function OrganizationWorkspace({ organizations, form, message, onChange, onSubmi
         </form>
         <div className="card organization-list"><h3>Your organizations</h3>{organizations.length === 0 && <p className="document-empty">No organizations yet.</p>}{organizations.map((membership) => <div className="organization-row" key={membership.organization_id}><div><strong>{membership.organizations?.name}</strong><span>{membership.organizations?.slug}</span><small>{membership.organizations?.verification_status || 'unverified'} · {membership.organizations?.profile_status || 'incomplete'}</small></div><div className="organization-row-actions"><span className="status-pill">{membership.role}</span>{['owner', 'admin'].includes(membership.role) && membership.organizations?.verification_status !== 'submitted' && membership.organizations?.verification_status !== 'verified' && <button className="outline-button" onClick={() => onSubmitVerification(membership.organization_id)} type="button">Submit verification</button>}</div></div>)}</div>
       </div>
+      <form className="card organization-form" onSubmit={(event) => { event.preventDefault(); onAcceptInvitation(invitationToken.trim()) }}>
+        <span className="eyebrow">Join a team</span><h3>Accept an invitation</h3>
+        <p>Enter the one-time token shared by your organization administrator.</p>
+        <label>Invitation token<input value={invitationToken} onChange={(event) => setInvitationToken(event.target.value)} required /></label>
+        {acceptInvitationMessage && <p className="organization-message">{acceptInvitationMessage}</p>}
+        <button className="outline-button" type="submit">Accept invitation</button>
+      </form>
+      {activeOrganization?.role === 'owner' && <div className="card organization-form">
+        <span className="eyebrow">Ownership</span><h3>Transfer organization ownership</h3>
+        <p>You will become an administrator after the transfer. Ownership can only be transferred to an existing member.</p>
+        {eligibleOwners.length === 0
+          ? <p className="document-empty">Invite or add another member before transferring ownership.</p>
+          : <><label>New owner<select value={nextOwnerUserId} onChange={(event) => setNextOwnerUserId(event.target.value)}><option value="">Select a member</option>{eligibleOwners.map((member) => <option key={member.user_id} value={member.user_id}>{member.user_id} · {member.role}</option>)}</select></label><button className="outline-button" disabled={!nextOwnerUserId} onClick={() => onTransferOwnership(nextOwnerUserId)} type="button">Transfer ownership</button></>}
+      </div>}
       {organizations.length > 0 && manageableOrganizations.length === 0 && <div className="card organization-list"><h3>Team access</h3><p>You can help operate your team’s queues. Organization owners and administrators manage event settings and invite team members.</p></div>}
-      {manageableOrganizations.length > 0 && <form className="card organization-form" onSubmit={onInvite}><span className="eyebrow">Team access</span><h3>Invite a team member</h3><div className="form-two-col"><label>Organization<select value={inviteForm.organization_id} onChange={(event) => onInviteChange({ ...inviteForm, organization_id: event.target.value })} required><option value="">Select organization</option>{manageableOrganizations.map((membership) => <option key={membership.organization_id} value={membership.organization_id}>{membership.organizations?.name}</option>)}</select></label><label>Email<input type="email" value={inviteForm.email} onChange={(event) => onInviteChange({ ...inviteForm, email: event.target.value })} required /></label></div><label>Role<select value={inviteForm.role} onChange={(event) => onInviteChange({ ...inviteForm, role: event.target.value })}><option value="staff">Staff operator</option><option value="admin">Administrator</option></select></label>{inviteMessage && <p className="organization-message">{inviteMessage}</p>}<button className="primary-button" type="submit">Create invitation</button></form>}
+      {manageableOrganizations.length > 0 && <form className="card organization-form" onSubmit={onInvite}><span className="eyebrow">Team access</span><h3>Invite a team member</h3><div className="form-two-col"><label>Organization<select value={inviteForm.organization_id} onChange={(event) => onInviteChange({ ...inviteForm, organization_id: event.target.value })} required><option value="">Select organization</option>{manageableOrganizations.map((membership) => <option key={membership.organization_id} value={membership.organization_id}>{membership.organizations?.name}</option>)}</select></label><label>Role<select value={inviteForm.role} onChange={(event) => onInviteChange({ ...inviteForm, role: event.target.value })}><option value="staff">Staff operator</option><option value="admin">Administrator</option></select></label></div><div className="form-two-col"><label>Email address<input type="email" value={inviteForm.email} onChange={(event) => onInviteChange({ ...inviteForm, email: event.target.value })} /></label><label>Phone number<input type="tel" value={inviteForm.phone} onChange={(event) => onInviteChange({ ...inviteForm, phone: event.target.value })} /></label></div><p className="field-hint">Provide the email or phone number linked to the invitee’s FlowPass account.</p>{inviteMessage && <p className="organization-message">{inviteMessage}</p>}<button className="primary-button" type="submit">Create invitation</button></form>}
       {manageableOrganizations.length > 0 && <>
         <form className="card organization-form event-create-form" onSubmit={onEventSubmit}><span className="eyebrow">Event builder</span><h3>Create an event</h3><p>Set the event experience and rules, then choose which details attendees may share.</p><label>Organization<select value={eventForm.organization_id} onChange={(event) => onEventChange({ ...eventForm, organization_id: event.target.value })} required><option value="">Select organization</option>{manageableOrganizations.map((membership) => <option key={membership.organization_id} value={membership.organization_id}>{membership.organizations?.name}</option>)}</select></label><div className="form-two-col"><label>Event title<input value={eventForm.title} onChange={(event) => onEventChange({ ...eventForm, title: event.target.value })} required /></label><label>Event type<select value={eventForm.event_type} onChange={(event) => onEventChange({ ...eventForm, event_type: event.target.value })}><option value="general">General event</option><option value="graduation">Graduation ceremony</option><option value="conference">Conference</option><option value="appointment">Appointments</option><option value="community">Community day</option></select></label></div><div className="form-two-col"><label>Start date and time<input type="datetime-local" value={eventForm.starts_at} onChange={(event) => onEventChange({ ...eventForm, starts_at: event.target.value })} /></label><label>Venue<input value={eventForm.venue} onChange={(event) => onEventChange({ ...eventForm, venue: event.target.value })} placeholder="Main hall, Nairobi" /></label></div><label>Event slug<input value={eventForm.slug} onChange={(event) => onEventChange({ ...eventForm, slug: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })} placeholder="community-health-day" required /></label><label>Description<textarea value={eventForm.description} onChange={(event) => onEventChange({ ...eventForm, description: event.target.value })} placeholder="Tell attendees what to expect and what they should bring." rows="3" /></label><div className="form-two-col"><label>Registration mode<select value={eventForm.mode} onChange={(event) => onEventChange({ ...eventForm, mode: event.target.value })}><option value="queue">Queue</option><option value="attendance">Attendance</option><option value="ticketed">Ticketed</option></select></label><label className="file-picker">Program / agenda <span className="field-hint">PDF, max 10 MB</span><input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" onChange={(event) => onEventChange({ ...eventForm, program: event.target.files?.[0] || null })} />{eventForm.program && <small>{eventForm.program.name}</small>}</label></div><div className="field-builder"><div className="builder-heading"><div><span className="eyebrow">Consent fields</span><h4>What should attendees share?</h4></div><button className="outline-button" type="button" onClick={() => onEventChange({ ...eventForm, fields: [...(eventForm.fields || []), { key: 'field_' + (eventForm.fields?.length + 1), label: 'New field', type: 'text', required: false, sensitive: false, sort_order: eventForm.fields?.length || 0 }] })}>+ Add field</button></div>{(eventForm.fields || []).map((field, index) => <div className="builder-row" key={field.key + index}><input value={field.label} onChange={(event) => onEventChange({ ...eventForm, fields: eventForm.fields.map((item, itemIndex) => itemIndex === index ? { ...item, label: event.target.value, key: event.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'field_' + (index + 1) } : item) })} aria-label="Field label" /><select value={field.type} onChange={(event) => onEventChange({ ...eventForm, fields: eventForm.fields.map((item, itemIndex) => itemIndex === index ? { ...item, type: event.target.value } : item) })}><option value="text">Text</option><option value="phone">Phone</option><option value="email">Email</option><option value="number">Number</option><option value="date">Date</option></select><label className="check-label"><input type="checkbox" checked={field.required} onChange={(event) => onEventChange({ ...eventForm, fields: eventForm.fields.map((item, itemIndex) => itemIndex === index ? { ...item, required: event.target.checked } : item) })} /> Required</label>{eventForm.fields.length > 1 && <button className="delete-button" type="button" onClick={() => onEventChange({ ...eventForm, fields: eventForm.fields.filter((_, itemIndex) => itemIndex !== index).map((item, itemIndex) => ({ ...item, sort_order: itemIndex })) })}>Remove</button>}</div>)}</div>{eventMessage && <p className="organization-message">{eventMessage}</p>}<button className="primary-button" type="submit">Create and publish event</button></form>
         {createdEventShare && <div className="card event-share-card"><span className="eyebrow">Ready to share</span><h3>{createdEventShare.title}</h3><p>Attendees can scan this QR code or open the link to register.</p><img className="event-qr" src={'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(createdEventShare.registrationUrl)} alt="Event registration QR code" /><label>Registration link<input readOnly value={createdEventShare.registrationUrl} onFocus={(event) => event.target.select()} /></label><div className="share-actions"><a className="outline-button" href={'https://api.qrserver.com/v1/create-qr-code/?size=800x800&data=' + encodeURIComponent(createdEventShare.registrationUrl)} download={createdEventShare.slug + '-qr.png'}>Download QR</a><button className="outline-button" type="button" onClick={() => window.print()}>Print QR</button></div>{createdEventShare.programUrl && <a className="outline-button" href={createdEventShare.programUrl} target="_blank" rel="noreferrer">View uploaded program ↗</a>}</div>}
