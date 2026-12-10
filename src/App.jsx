@@ -4,7 +4,7 @@ import { createSupabaseClient, supabase as configuredSupabase } from './lib/supa
 
 const visitorNavItems = ['Overview', 'Discover events', 'My registrations', 'My profile']
 const workspaceNavItems = [...visitorNavItems, 'Manage events']
-const API_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8000' : '')).replace(/\/+$/, '')
+const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
 
 const AUTH_MESSAGES = {
   'Invalid login credentials': 'Email or password is incorrect. Check them and try again.',
@@ -55,7 +55,7 @@ async function apiFetch(path, session, options = {}) {
     response = await fetch(API_URL + path, { ...options, headers })
   } catch (error) {
     if (error instanceof TypeError) {
-      throw new Error(`Cannot reach the FlowPass API at ${API_URL}. Check that the backend is running and FLOWPASS_ALLOWED_ORIGINS includes this frontend origin.`, { cause: error })
+      throw new Error(`Cannot reach the FlowPass API at ${API_URL}. Check that the Render service is available and FLOWPASS_ALLOWED_ORIGINS includes this Vercel origin.`, { cause: error })
     }
     throw error
   }
