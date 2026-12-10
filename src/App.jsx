@@ -4,7 +4,7 @@ import { createSupabaseClient, supabase as configuredSupabase } from './lib/supa
 
 const visitorNavItems = ['Overview', 'Discover events', 'My registrations', 'My profile']
 const workspaceNavItems = [...visitorNavItems, 'Manage events']
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+const API_URL = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8000' : '')).replace(/\/+$/, '')
 
 const AUTH_MESSAGES = {
   'Invalid login credentials': 'Email or password is incorrect. Check them and try again.',
@@ -44,10 +44,21 @@ async function responseError(response, fallback = 'Request could not be complete
 }
 
 async function apiFetch(path, session, options = {}) {
+  if (!API_URL) {
+    throw new Error('Backend API URL is not configured. Set VITE_API_URL to the deployed API URL.')
+  }
   const headers = { ...(options.headers || {}) }
   if (session) headers.Authorization = 'Bearer ' + session.access_token
   if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json'
-  const response = await fetch(API_URL + path, { ...options, headers })
+  let response
+  try {
+    response = await fetch(API_URL + path, { ...options, headers })
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error(`Cannot reach the FlowPass API at ${API_URL}. Check that the backend is running and FLOWPASS_ALLOWED_ORIGINS includes this frontend origin.`, { cause: error })
+    }
+    throw error
+  }
   if (!response.ok) throw await responseError(response)
   return response.status === 204 ? null : response.json()
 }
@@ -134,7 +145,7 @@ function App() {
   const startAction = (message) => showBackendAlert(message, 'info')
 
   useEffect(() => {
-    if (supabase) return undefined
+    if (supabase || !API_URL) return undefined
     fetch(API_URL + '/api/v1/auth/config')
       .then((response) => response.ok ? response.json() : null)
       .then((config) => {
@@ -156,12 +167,10 @@ function App() {
     let active = true
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 15000)
-    fetch(API_URL + '/api/v1/profile', {
-      headers: { Authorization: 'Bearer ' + session.access_token },
-      signal: controller.signal,
-    })
-      .then(async (response) => response.ok ? response.json() : Promise.reject(await responseError(response, 'Your account profile could not be loaded.')))
-      .then((data) => {
+    const profileRequest = API_URL
+      ? apiFetch('/api/v1/profile', session, { signal: controller.signal })
+      : Promise.reject(new Error('Backend API URL is not configured. Set VITE_API_URL to the deployed API URL.'))
+    profileRequest.then((data) => {
         if (!active) return
         setProfile(data)
         setProfileForm(data)
@@ -216,12 +225,9 @@ function App() {
 
   useEffect(() => {
     if (!session) return undefined
-    fetch((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/v1/documents', {
-      headers: { Authorization: 'Bearer ' + session.access_token },
-    })
-      .then((response) => response.ok ? response.json() : [])
+    apiFetch('/api/v1/documents', session)
       .then(setDocuments)
-      .catch(() => setDocumentMessage('Documents could not be loaded.'))
+      .catch((error) => setDocumentMessage(error.message || 'Documents could not be loaded.'))
     return undefined
   }, [session])
 
@@ -305,13 +311,12 @@ function App() {
       if (session) {
         const profilePayload = { ...profileForm }
         if (!profilePayload.national_id) delete profilePayload.national_id
-        const response = await fetch((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/v1/profile', {
+        const updatedProfile = await apiFetch('/api/v1/profile', session, {
           method: 'PATCH',
-          headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(profilePayload),
         })
-        if (!response.ok) throw new Error('Profile could not be saved.')
-        setProfile(await response.json())
+        setProfile(updatedProfile)
         showBackendAlert('Profile saved successfully.')
       } else {
         setProfile(profileForm)
@@ -331,25 +336,29 @@ function App() {
       return
     }
     setDocumentMessage('Uploading securely…')
+    let uploadedStoragePath = null
     try {
       const storagePath = session.user.id + '/' + crypto.randomUUID() + '-' + file.name
       const upload = await supabase.storage.from('profile-documents').upload(storagePath, file, { upsert: false })
       if (upload.error) throw upload.error
-      const response = await fetch((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/v1/documents', {
+      uploadedStoragePath = storagePath
+      const document = await apiFetch('/api/v1/documents', session, {
         method: 'POST',
-        headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ storage_path: storagePath, original_name: file.name, mime_type: file.type || 'application/octet-stream', size_bytes: file.size, visibility: 'private' }),
       })
-      if (!response.ok) {
-        await supabase.storage.from('profile-documents').remove([storagePath])
-        throw new Error('The document could not be registered.')
-      }
-      setDocuments([await response.json(), ...documents])
+      uploadedStoragePath = null
+      setDocuments([document, ...documents])
       setDocumentMessage('Document uploaded. It is private by default.')
       showBackendAlert('Document uploaded successfully.')
     } catch (error) {
-      setDocumentMessage(error.message || 'The document could not be uploaded.')
-      showBackendAlert(error.message || 'The document could not be uploaded.', 'error')
+      let message = error.message || 'The document could not be uploaded.'
+      if (uploadedStoragePath) {
+        const cleanup = await supabase.storage.from('profile-documents').remove([uploadedStoragePath])
+        if (cleanup.error) message += ' The uploaded file could not be removed: ' + cleanup.error.message
+      }
+      setDocumentMessage(message)
+      showBackendAlert(message, 'error')
     }
   }
 
@@ -359,11 +368,9 @@ function App() {
     try {
       const storageResult = await supabase.storage.from('profile-documents').remove([document.storage_path])
       if (storageResult.error) throw storageResult.error
-      const response = await fetch((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/v1/documents/' + document.id, {
+      await apiFetch('/api/v1/documents/' + document.id, session, {
         method: 'DELETE',
-        headers: { Authorization: 'Bearer ' + session.access_token },
       })
-      if (!response.ok) throw new Error('The document could not be deleted.')
       setDocuments(documents.filter((item) => item.id !== document.id))
       showBackendAlert('Document deleted successfully.')
     } catch (error) { showBackendAlert(error.message || 'The document could not be deleted.', 'error') }
@@ -373,13 +380,11 @@ function App() {
     if (!session) return
     startAction('Updating document sharing…')
     try {
-      const response = await fetch((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/v1/documents/' + document.id, {
+      const updated = await apiFetch('/api/v1/documents/' + document.id, session, {
         method: 'PATCH',
-        headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ visibility }),
       })
-      if (!response.ok) throw new Error('Document visibility could not be updated.')
-      const updated = await response.json()
       setDocuments(documents.map((item) => item.id === updated.id ? updated : item))
       showBackendAlert('Document visibility updated.')
     } catch (error) { showBackendAlert(error.message || 'Document visibility could not be updated.', 'error') }
@@ -390,13 +395,11 @@ function App() {
     setOrganizationMessage('')
     startAction('Creating your organization…')
     try {
-      const response = await fetch((import.meta.env.VITE_API_URL || 'http://localhost:8000') + '/api/v1/organizations', {
+      const organization = await apiFetch('/api/v1/organizations', session, {
         method: 'POST',
-        headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(Object.fromEntries(Object.entries(organizationForm).filter(([, value]) => value !== ''))),
       })
-      if (!response.ok) throw new Error('Organization could not be created. Check the name and unique slug.')
-      const organization = await response.json()
       setOrganizations([{ organization_id: organization.id, role: 'owner', organizations: organization }, ...organizations])
       setWorkspaceContext(organization.id)
       setOrganizationForm({ name: '', slug: '', legal_name: '', organization_type: 'business', country: 'Kenya', public_email: '', public_phone: '', website_url: '', description: '' })
