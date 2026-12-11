@@ -36,11 +36,18 @@ async function responseError(response, fallback = 'Request could not be complete
     const result = new Error('Check the highlighted fields and try again.')
     result.status = response.status
     result.details = detail
+    result.requestId = response.headers.get('X-Request-ID')
     return result
   }
   const result = new Error(typeof detail === 'string' ? detail : fallback)
   result.status = response.status
+  result.requestId = response.headers.get('X-Request-ID')
   return result
+}
+
+function errorMessage(error, fallback) {
+  const message = error?.message || fallback
+  return error?.requestId ? `${message} (Reference: ${error.requestId})` : message
 }
 
 async function apiFetch(path, session, options = {}) {
@@ -108,6 +115,10 @@ function App() {
   const [publicEvent, setPublicEvent] = useState(null)
   const [workspaceContext, setWorkspaceContext] = useState('personal')
   const [backendAlert, setBackendAlert] = useState(null)
+  const [registrationsMessage, setRegistrationsMessage] = useState('')
+  const [consentsMessage, setConsentsMessage] = useState('')
+  const [operationsMessage, setOperationsMessage] = useState('')
+  const [membersMessage, setMembersMessage] = useState('')
   const alertTimer = useRef(null)
   const profileRefreshUser = useRef(null)
   const activeOrganization = organizations.find((membership) => membership.organization_id === workspaceContext)
@@ -137,7 +148,7 @@ function App() {
   }
 
   const showBackendAlert = (message, type = 'success') => {
-    setBackendAlert({ message, type })
+    setBackendAlert({ message, type, onDismiss: () => setBackendAlert(null) })
     window.clearTimeout(alertTimer.current)
     alertTimer.current = window.setTimeout(() => setBackendAlert(null), 5000)
   }
@@ -147,17 +158,20 @@ function App() {
   useEffect(() => {
     if (supabase || !API_URL) return undefined
     fetch(API_URL + '/api/v1/auth/config')
-      .then((response) => response.ok ? response.json() : null)
+      .then(async (response) => {
+        if (!response.ok) throw await responseError(response, 'Authentication configuration could not be loaded.')
+        return response.json()
+      })
       .then((config) => {
         if (config?.supabase_configured) setSupabase(createSupabaseClient(config.supabase_url, config.supabase_anon_key))
       })
-      .catch(() => {})
+      .catch((error) => showBackendAlert(errorMessage(error, 'The authentication service could not be reached. Try again shortly.'), 'error'))
     return undefined
   }, [supabase])
 
   useEffect(() => {
     if (!supabase) return undefined
-    supabase.auth.getSession().then(({ data }) => setSession(data.session))
+    supabase.auth.getSession().then(({ data }) => setSession(data.session)).catch((error) => showBackendAlert(errorMessage(error, 'Your sign-in session could not be restored. Please sign in again.'), 'error'))
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => setSession(nextSession))
     return () => listener.subscription.unsubscribe()
   }, [supabase])
@@ -218,8 +232,8 @@ function App() {
 
   useEffect(() => {
     if (!session) return undefined
-    apiFetch('/api/v1/events', session).then(setEvents).catch(() => setEventMessage('Events could not be loaded.'))
-    apiFetch('/api/v1/tickets', session).then(setRegistrations).catch(() => {})
+    apiFetch('/api/v1/events', session).then(setEvents).catch((error) => { const message = errorMessage(error, 'Events could not be loaded.'); setEventMessage(message); showBackendAlert(message, 'error') })
+    apiFetch('/api/v1/tickets', session).then(setRegistrations).catch((error) => { const message = errorMessage(error, 'Your registrations could not be loaded.'); setRegistrationsMessage(message); showBackendAlert(message, 'error') })
     return undefined
   }, [session])
 
@@ -227,7 +241,7 @@ function App() {
     if (!session) return undefined
     apiFetch('/api/v1/documents', session)
       .then(setDocuments)
-      .catch((error) => setDocumentMessage(error.message || 'Documents could not be loaded.'))
+      .catch((error) => { const message = errorMessage(error, 'Documents could not be loaded.'); setDocumentMessage(message); showBackendAlert(message, 'error') })
     return undefined
   }, [session])
 
@@ -235,7 +249,7 @@ function App() {
     if (!session) return undefined
     apiFetch('/api/v1/organizations', session)
       .then(setOrganizations)
-      .catch((error) => setOrganizationMessage(error.message || 'Organizations could not be loaded.'))
+      .catch((error) => { const message = errorMessage(error, 'Organizations could not be loaded.'); setOrganizationMessage(message); showBackendAlert(message, 'error') })
     return undefined
   }, [session])
 
@@ -245,7 +259,7 @@ function App() {
     const organizationId = activeOrganization.organization_id
     apiFetch('/api/v1/organizations/' + organizationId + '/operations', session)
       .then((data) => { if (active) setOrgOperationsState({ organizationId, data }) })
-      .catch(() => { if (active) setOrgOperationsState({ organizationId, data: { events: [] } }) })
+      .catch((error) => { if (active) { const message = errorMessage(error, 'Live organization operations could not be loaded.'); setOrgOperationsState({ organizationId, data: { events: [] } }); setOperationsMessage(message); showBackendAlert(message, 'error') } })
     return () => { active = false }
   }, [session, activeOrganization])
 
@@ -255,13 +269,13 @@ function App() {
     const organizationId = activeOrganization.organization_id
     apiFetch('/api/v1/organizations/' + organizationId + '/members', session)
       .then((members) => { if (active) setOrganizationMembersState({ organizationId, members }) })
-      .catch(() => { if (active) setOrganizationMembersState({ organizationId, members: [] }) })
+      .catch((error) => { if (active) { const message = errorMessage(error, 'Organization members could not be loaded.'); setOrganizationMembersState({ organizationId, members: [] }); setMembersMessage(message); showBackendAlert(message, 'error') } })
     return () => { active = false }
   }, [session, activeOrganization])
 
   useEffect(() => {
     if (!session) return undefined
-    apiFetch('/api/v1/privacy/consents', session).then(setConsents).catch(() => {})
+    apiFetch('/api/v1/privacy/consents', session).then(setConsents).catch((error) => { const message = errorMessage(error, 'Consent history could not be loaded.'); setConsentsMessage(message); showBackendAlert(message, 'error') })
     return undefined
   }, [session])
 
@@ -641,7 +655,7 @@ function App() {
   }
 
   if (!supabase && !showAuth) {
-    return <LandingPage onGetStarted={openSignUp} onSignIn={openSignIn} />
+    return <LandingPage onGetStarted={openSignUp} onSignIn={openSignIn} alert={backendAlert} />
   }
 
   if (!supabase) {
@@ -649,7 +663,7 @@ function App() {
   }
 
   if (!session && !showAuth) {
-    return <LandingPage onGetStarted={openSignUp} onSignIn={openSignIn} />
+    return <LandingPage onGetStarted={openSignUp} onSignIn={openSignIn} alert={backendAlert} />
   }
 
   if (!session) {
@@ -688,10 +702,10 @@ function App() {
           <div className="topbar-actions"><label className="context-switcher"><span>Workspace</span><select value={workspaceContext} onChange={(event) => { setWorkspaceContext(event.target.value); setActiveItem('Overview') }} aria-label="Switch workspace"><option value="personal">Personal workspace</option>{organizations.map((membership) => <option key={membership.organization_id} value={membership.organization_id}>{membership.organizations?.name || 'Organization workspace'}</option>)}</select></label><span className="role-label">{activeWorkspaceLabel}</span><button className="icon-button" aria-label="Notifications" type="button">♢</button><div className="topbar-avatar">{getInitials(profile.display_name)}</div></div>
         </header>
 
-        {activeItem === 'Manage events' && <OrganizationWorkspace organizations={organizations} activeOrganization={activeOrganization} organizationMembers={organizationMembers} onTransferOwnership={transferOwnership} form={organizationForm} message={organizationMessage} onChange={setOrganizationForm} onSubmit={createOrganization} onSubmitVerification={submitOrganizationVerification} inviteForm={inviteForm} inviteMessage={inviteMessage} onInviteChange={setInviteForm} onInvite={inviteMember} acceptInvitationMessage={acceptInvitationMessage} onAcceptInvitation={acceptInvitation} eventForm={eventForm} eventMessage={eventCreateMessage} createdEventShare={createdEventShare} onEventChange={setEventForm} onEventSubmit={createEvent} operations={orgOperations} onRefreshOperations={refreshOperations} onCallNext={callNext} onTicketAction={updateTicket} />}
+        {activeItem === 'Manage events' && <OrganizationWorkspace organizations={organizations} activeOrganization={activeOrganization} organizationMembers={organizationMembers} membersMessage={membersMessage} operationsMessage={operationsMessage} onTransferOwnership={transferOwnership} form={organizationForm} message={organizationMessage} onChange={setOrganizationForm} onSubmit={createOrganization} onSubmitVerification={submitOrganizationVerification} inviteForm={inviteForm} inviteMessage={inviteMessage} onInviteChange={setInviteForm} onInvite={inviteMember} acceptInvitationMessage={acceptInvitationMessage} onAcceptInvitation={acceptInvitation} eventForm={eventForm} eventMessage={eventCreateMessage} createdEventShare={createdEventShare} onEventChange={setEventForm} onEventSubmit={createEvent} operations={orgOperations} onRefreshOperations={refreshOperations} onCallNext={callNext} onTicketAction={updateTicket} />}
         {activeItem === 'Discover events' && <EventDiscovery events={events} details={eventDetails || publicEvent} loading={eventLoading} message={eventMessage} onOpen={openEvent} onJoin={joinQueue} onCheckIn={checkIn} onEntry={issueEntry} onBack={() => setEventDetails(null)} qrToken={qrToken} qrEvent={qrEvent} qrMessage={qrMessage} onQrToken={setQrToken} onResolveQr={resolveQr} />}
-        {activeItem === 'My registrations' && <RegistrationWorkspace registrations={registrations} />}
-        {activeItem === 'My profile' && <ProfileWorkspace profile={profile} consents={consents} onRevokeConsent={revokeConsent} onEdit={() => { setProfileForm(profile); setShowProfileForm(true) }} onDocuments={() => setShowDocuments(true)} onExport={exportMyData} onRequestDeletion={requestDeletion} />}
+        {activeItem === 'My registrations' && <RegistrationWorkspace registrations={registrations} message={registrationsMessage} />}
+        {activeItem === 'My profile' && <ProfileWorkspace profile={profile} consents={consents} consentsMessage={consentsMessage} onRevokeConsent={revokeConsent} onEdit={() => { setProfileForm(profile); setShowProfileForm(true) }} onDocuments={() => setShowDocuments(true)} onExport={exportMyData} onRequestDeletion={requestDeletion} />}
         {activeItem === 'Overview' && <OverviewWorkspace hasOrganizationAccess={hasOrganizationAccess} profile={profile} organizations={organizations} events={events} registrations={registrations} onNavigate={setActiveItem} onEditProfile={() => { setProfileForm(profile); setShowProfileForm(true) }} onDocuments={() => setShowDocuments(true)} />}
         <div className="legacy-overview">
         <section className={['Manage events', 'Discover events', 'My registrations', 'My profile'].includes(activeItem) ? 'hidden' : 'welcome-card'}>
@@ -762,7 +776,7 @@ function OverviewWorkspace({ hasOrganizationAccess, profile, organizations, even
   </section>
 }
 
-function ProfileWorkspace({ profile, consents, onRevokeConsent, onEdit, onDocuments, onExport, onRequestDeletion }) {
+function ProfileWorkspace({ profile, consents, consentsMessage, onRevokeConsent, onEdit, onDocuments, onExport, onRequestDeletion }) {
   return (
     <section className="organization-workspace">
       <div className="section-heading"><div><span className="eyebrow">Personal account</span><h2>Your profile and data</h2></div></div>
@@ -781,7 +795,7 @@ function ProfileWorkspace({ profile, consents, onRevokeConsent, onEdit, onDocume
       </div>
       <div className="card organization-list">
         <h3>Event data sharing</h3>
-        <p>Review your event consent history. You can revoke a granted consent at any time.</p>
+        <p>Review your event consent history. You can revoke a granted consent at any time.</p>{consentsMessage && <p className="inline-error" role="alert">{consentsMessage}</p>}
         {consents.length === 0
           ? <p className="document-empty">No event consents recorded yet.</p>
           : consents.map((consent) => <div className="organization-row" key={consent.id}>
@@ -805,7 +819,7 @@ function EventDiscovery({ events, details, loading, message, onOpen, onJoin, onC
 
 function BackendAlert({ alert }) {
   if (!alert) return null
-  return <div className={`backend-alert ${alert.type}`} role="status" aria-live="assertive"><span aria-hidden="true">{alert.type === 'error' ? '!' : alert.type === 'info' ? '…' : '✓'}</span><p>{alert.message}</p></div>
+  return <div className={`backend-alert ${alert.type}`} role={alert.type === 'error' ? 'alert' : 'status'} aria-live="assertive"><span aria-hidden="true">{alert.type === 'error' ? '!' : alert.type === 'info' ? '…' : '✓'}</span><p>{alert.message}</p><button type="button" onClick={alert.onDismiss} aria-label="Dismiss notification">×</button></div>
 }
 
 function EventDetail({ details, message, onJoin, onCheckIn, onEntry, onBack }) {
@@ -858,25 +872,25 @@ function EventDetail({ details, message, onJoin, onCheckIn, onEntry, onBack }) {
   )
 }
 
-function RegistrationWorkspace({ registrations }) {
-  return <section className="organization-workspace"><div className="section-heading"><div><span className="eyebrow">Your activity</span><h2>My registrations</h2></div></div>{registrations.length === 0 ? <div className="empty-state card"><h3>No registrations yet</h3><p>Join an event queue to see your ticket here.</p></div> : <div className="registration-list">{registrations.map((ticket) => <div className="card registration-row" key={ticket.id}><div><strong>{ticket.events?.title || 'Event registration'}</strong><span>{ticket.services?.name || 'Service'} · #{ticket.number}</span></div><span className="status-pill">{ticket.status}</span></div>)}</div>}</section>
+function RegistrationWorkspace({ registrations, message }) {
+  return <section className="organization-workspace"><div className="section-heading"><div><span className="eyebrow">Your activity</span><h2>My registrations</h2></div></div>{message && <p className="inline-error" role="alert">{message}</p>}{registrations.length === 0 && !message ? <div className="empty-state card"><h3>No registrations yet</h3><p>Join an event queue to see your ticket here.</p></div> : <div className="registration-list">{registrations.map((ticket) => <div className="card registration-row" key={ticket.id}><div><strong>{ticket.events?.title || 'Event registration'}</strong><span>{ticket.services?.name || 'Service'} · #{ticket.number}</span></div><span className="status-pill">{ticket.status}</span></div>)}</div>}</section>
 }
 
 function formatDate(value) {
   return value ? new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Date to be announced'
 }
 
-function OrganizationWorkspace({ organizations, activeOrganization, organizationMembers, onTransferOwnership, form, message, onChange, onSubmit, onSubmitVerification, inviteForm, inviteMessage, onInviteChange, onInvite, acceptInvitationMessage, onAcceptInvitation, eventForm, eventMessage, createdEventShare, onEventChange, onEventSubmit, operations, onCallNext, onTicketAction }) {
+function OrganizationWorkspace({ organizations, activeOrganization, organizationMembers, membersMessage, operationsMessage, onTransferOwnership, form, message, onChange, onSubmit, onSubmitVerification, inviteForm, inviteMessage, onInviteChange, onInvite, acceptInvitationMessage, onAcceptInvitation, eventForm, eventMessage, createdEventShare, onEventChange, onEventSubmit, operations, onCallNext, onTicketAction }) {
   const [invitationToken, setInvitationToken] = useState('')
   const [nextOwnerUserId, setNextOwnerUserId] = useState('')
   const manageableOrganizations = organizations.filter((membership) => ['owner', 'admin'].includes(membership.role))
   const eligibleOwners = organizationMembers.filter((member) => member.role !== 'owner')
   return (
     <section className="organization-workspace">
-      <div className="section-heading"><div><span className="eyebrow">Organization workspace</span><h2>Manage your teams</h2></div></div>
+      <div className="section-heading"><div><span className="eyebrow">Organization workspace</span><h2>Manage your teams</h2></div></div>{operationsMessage && <p className="inline-error" role="alert">{operationsMessage}</p>}
       <div className="organization-grid">
         <form className="card organization-form" onSubmit={onSubmit}>
-          <h3>Create an organization</h3>
+          <h3>Create an organization</h3>{membersMessage && <p className="inline-error" role="alert">{membersMessage}</p>}
           <p>Build a trusted organization profile before inviting staff or publishing events.</p>
           <label>Organization name<input value={form.name} onChange={(event) => onChange({ ...form, name: event.target.value })} required /></label>
           <label>Legal name<input value={form.legal_name} onChange={(event) => onChange({ ...form, legal_name: event.target.value })} placeholder="Registered organization name" /></label>
@@ -915,9 +929,9 @@ function OrganizationWorkspace({ organizations, activeOrganization, organization
   )
 }
 
-function LandingPage({ onGetStarted, onSignIn }) {
+function LandingPage({ onGetStarted, onSignIn, alert }) {
   return (
-    <main className="landing-page">
+    <main className="landing-page"><BackendAlert alert={alert} />
       <nav className="landing-nav" aria-label="Main navigation">
         <div className="brand landing-brand"><span className="brand-mark">F</span><span>FlowPass</span></div>
         <div className="landing-links"><a href="#how-it-works">How it works</a><a href="#privacy">Privacy first</a><button className="nav-signin" onClick={onSignIn} type="button">Sign in</button><button className="primary-button nav-cta" onClick={() => onGetStarted('visitor')} type="button">Attend an event <span>→</span></button></div>

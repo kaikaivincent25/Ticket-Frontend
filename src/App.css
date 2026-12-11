@@ -224,12 +224,15 @@ a { color: inherit; }
 .document-row strong { overflow: hidden; color: var(--ink); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .document-row span { margin-top: 3px; color: var(--muted); font-size: 10px; }
 .document-row select { max-width: 190px; padding: 7px; border: 1px solid var(--line); border-radius: 6px; font-size: 10px; }
-.backend-alert { position: fixed; z-index: 30; top: 20px; right: 22px; display: flex; align-items: center; gap: 10px; max-width: min(390px, calc(100vw - 32px)); padding: 13px 15px; border: 1px solid #d8e5db; border-left: 3px solid var(--forest-2); border-radius: 9px; background: var(--surface); box-shadow: 0 15px 40px #1c34251c; animation: page-enter .2s ease both; }
-.backend-alert span { display: flex; flex: 0 0 23px; align-items: center; justify-content: center; width: 23px; height: 23px; border-radius: 50%; background: var(--sage); color: var(--forest-2); font-size: 12px; font-weight: 700; }
-.backend-alert p { margin: 0; color: var(--ink-soft); font-size: 11px; line-height: 1.5; }
+.backend-alert { position: fixed; z-index: 30; top: 18px; right: 20px; display: grid; grid-template-columns: 30px minmax(0, 1fr) 24px; align-items: center; gap: 10px; width: min(430px, calc(100vw - 32px)); padding: 14px 14px 14px 13px; border: 1px solid #d8e5db; border-left: 4px solid var(--forest-2); border-radius: 12px; background: #fffefa; box-shadow: 0 12px 32px #1c342526; animation: page-enter .2s ease both; }
+.backend-alert span { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%; background: var(--sage); color: var(--forest-2); font-size: 14px; font-weight: 800; }
+.backend-alert p { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.5; }
+.backend-alert button { width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 19px; line-height: 1; cursor: pointer; }
+.backend-alert button:hover, .backend-alert button:focus-visible { background: #f1eee6; color: var(--ink); }
 .backend-alert.error { border-color: #efd2ca; border-left-color: var(--rose); }
 .backend-alert.error span { background: #fae9e4; color: var(--rose); }
 .backend-alert.info { border-color: #dce5df; border-left-color: var(--gold); }
+.inline-error { margin: 12px 0; padding: 10px 12px; border: 1px solid #efd2ca; border-left: 3px solid var(--rose); border-radius: 8px; background: #fff8f5; color: #8e493d; font-size: 11px; line-height: 1.5; }
 
 .account-state-screen { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; background: var(--paper); }
 .account-state-card { width: min(100%, 560px); padding: 36px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
